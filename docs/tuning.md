@@ -8,12 +8,51 @@ This guide explains the key tuning parameters used in this project to handle hig
 
 ```conf
 module(load="imudp" threads="4" batchSize="256")
-input(type="imudp" port="514" rcvbufSize="4m")
+input(type="imudp" port="514" address="0.0.0.0" rcvbufSize="4m" ruleset="remote")
 ```
 
 - **`threads`**: Increase if the CPU has multiple cores. More threads allow Rsyslog to process incoming UDP packets in parallel.
 - **`batchSize`**: Increase for higher throughput. This is a memory trade-off: larger batches use more RAM but reduce processing overhead.
 - **`rcvbufSize`**: Increase the UDP receive buffer to prevent packet drops during traffic spikes.
+- **`address="0.0.0.0"`**: Explicitly binds the UDP listener to all IPv4 interfaces. This is important when TLS is enabled, because it prevents the UDP input from inheriting the TLS stream driver.
+
+### TLS Ingestion (TCP 6514)
+
+```conf
+global(
+    defaultNetstreamDriverCAFile="/etc/rsyslog.d/certs/ca.pem"
+    defaultNetstreamDriverCertFile="/etc/rsyslog.d/certs/server-cert.pem"
+    defaultNetstreamDriverKeyFile="/etc/rsyslog.d/certs/server-key.pem"
+    defaultNetstreamDriver="ossl"
+)
+
+module(
+    load="imtcp"
+    StreamDriver.Name="ossl"
+    StreamDriver.Mode="1"
+    StreamDriver.AuthMode="anon"
+)
+
+input(type="imtcp" port="6514" ruleset="remote")
+```
+
+- **`defaultNetstreamDriver="ossl"`**: Uses the OpenSSL network stream driver from the `rsyslog-openssl` package.
+- **`StreamDriver.Mode="1"`**: Only TLS connections are accepted on port 6514; plaintext connections are rejected.
+- **`AuthMode="anon"`**: Client certificates are not verified. Change to `"x509/certvalid"` if devices present client certificates signed by the same CA.
+- **`ruleset="remote"`**: The TLS input uses the same ruleset as UDP, so routing and log file paths are identical for both transports.
+
+> **Important — configuration ordering**: The `global(... defaultNetstreamDriver="ossl")` block must appear **after** the `imudp` input and **before** the TLS `imtcp` input. If it appears before `imudp`, the UDP input can inherit the TLS driver and stop processing UDP packets. This is a known pitfall when mixing plaintext UDP and TLS in the same Rsyslog configuration.
+
+### Key Permissions
+
+Rsyslog drops privileges to the `syslog` user after startup (`$PrivDropToUser syslog`). The TLS private key must therefore be readable by that user:
+
+```bash
+sudo chown root:syslog /etc/rsyslog.d/certs/server-key.pem
+sudo chmod 640 /etc/rsyslog.d/certs/server-key.pem
+```
+
+If the key is only readable by `root` (`0600 root:root`), Rsyslog will log `Permission denied` when initializing the TLS session and the TLS listener will fail to accept connections.
 
 ### Kernel Tuning
 

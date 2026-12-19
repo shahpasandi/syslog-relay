@@ -9,7 +9,7 @@ echo "🚀 Starting Syslog Relay installation..."
 # 1. Update and install packages
 echo "📦 Installing required packages..."
 apt-get update
-apt-get install -y rsyslog logrotate tcpdump ufw
+apt-get install -y rsyslog rsyslog-openssl logrotate tcpdump ufw openssl
 
 # 2. Copy rsyslog configs
 echo "📝 Configuring Rsyslog..."
@@ -32,26 +32,35 @@ mkdir -p /var/log/remote/{fortigate,sophos,cisco,others}
 chown -R syslog:adm /var/log/remote
 chmod 755 /var/log/remote
 
-# 6. Copy cleanup script
+# 6. Generate TLS certificates (CA + server cert) if not present
+echo "🔐 Generating TLS certificates..."
+if [ ! -f /etc/rsyslog.d/certs/ca.pem ]; then
+    bash scripts/generate-certs.sh
+else
+    echo "Certificates already exist, skipping generation."
+fi
+
+# 7. Copy cleanup script
 echo "🧹 Installing cleanup script..."
 cp scripts/cleanup-old-logs.sh /usr/local/bin/cleanup-old-logs.sh
 chmod +x /usr/local/bin/cleanup-old-logs.sh
 
-# 7. Setup Cron jobs
+# 8. Setup Cron jobs
 echo "⏰ Setting up Cron jobs..."
 crontab configs/cron/syslog-relay-cron
 
-# 8. Configure Firewall
+# 9. Configure Firewall
 echo "🔥 Configuring Firewall..."
 ufw allow 514/udp
+ufw allow 6514/tcp
 ufw reload
 
-# 9. Restart Rsyslog
+# 10. Restart Rsyslog
 echo "🔄 Restarting Rsyslog..."
 systemctl restart rsyslog
 systemctl enable rsyslog
 
 echo "✅ Installation complete!"
 echo ""
-echo "⚠️  IMPORTANT: Please configure your network devices to send Syslog to this server on UDP 514."
+echo "⚠️  IMPORTANT: Please configure your network devices to send Syslog to this server on UDP 514 or TLS 6514."
 echo "⚠️  IMPORTANT: Install Splunk UF manually and copy configs from configs/splunk-uf/."

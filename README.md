@@ -8,6 +8,7 @@ A reference implementation of a disk-backed Syslog relay that receives logs from
 
 - **Disk-backed persistence**: Logs are written to disk *before* being forwarded, so a Splunk outage or network interruption does not lose data.
 - **Multi-device support**: Works with FortiGate, Sophos, Cisco IOS, and any standard syslog sender.
+- **Plaintext and TLS ingestion**: Receives plaintext Syslog on UDP 514 and Syslog over TLS on TCP 6514.
 - **Tuned Rsyslog**: Configuration tuned for high-volume UDP 514 ingestion.
 - **Log rotation and cleanup**: Managed by `logrotate` with size- and time-based rotation, plus a cleanup script for old rotated files.
 - **Resource control**: UF is constrained using systemd cgroups.
@@ -19,7 +20,8 @@ A reference implementation of a disk-backed Syslog relay that receives logs from
 ┌─────────────────┐     UDP 514      ┌──────────────────┐    TCP 9997    ┌─────────────────┐
 │ Network Devices ├─────────────────►│  Rsyslog Relay   ├───────────────►│ Splunk Indexer  │
 │ (FortiGate,     │                  │                  │                │                 │
-│  Sophos, Cisco) │                  │ /var/log/remote/ │                │                 │
+│  Sophos, Cisco) │   TCP 6514/TLS   │ /var/log/remote/ │                │                 │
+│                 ├─────────────────►│                  │                │                 │
 └─────────────────┘                  └──────────────────┘                └─────────────────┘
                                               │
                                               ▼
@@ -51,11 +53,11 @@ Splunk provides an official, open-source solution called [Splunk Connect for Sys
 - Your Splunk indexers or network may be unavailable for extended periods, and losing syslog data is unacceptable.
 - You want full control over Rsyslog, log rotation, and UF tuning, and you are comfortable managing a Linux server.
 - You are using this repository as a **starting point** to adapt to your environment, not as a turnkey product.
+- You need **encrypted syslog transport (TLS)** in addition to plaintext UDP. This project includes an optional TLS listener on TCP 6514 using the OpenSSL stream driver (`rsyslog-openssl`).
 
 ### When **not** to use this project
 
 - You want a plug-and-play container with built-in parsers for many device types. **Use SC4S.**
-- You need **encrypted syslog transport (TLS)** out of the box. This project currently uses plaintext UDP 514; you would need to extend it with `imtcp` + `gtls` yourself.
 - You cannot dedicate operational effort to disk capacity planning, log rotation, and host maintenance.
 - You need vendor-supported software. This is a community reference implementation, not a supported product.
 
@@ -63,7 +65,7 @@ Splunk provides an official, open-source solution called [Splunk Connect for Sys
 
 - **Single point of failure**: Rsyslog and UF run on the same host. If that host fails, both the buffer and the forwarding path are lost. High-availability setups would require additional design (e.g., redundant relay hosts, load balancing, or shared storage).
 - **Disk capacity management**: Persistence shifts the failure mode from "data loss" to "disk full." The included cleanup script handles rotated files, but you must monitor disk usage and size retention appropriately.
-- **Plaintext transport**: UDP 514 offers no encryption or authentication. This is unsuitable for environments with strict security requirements unless extended with TLS.
+- **TLS certificate management**: TLS requires a CA and server certificate. Certificates are generated locally by `scripts/generate-certs.sh`; you are responsible for rotating and protecting them.
 - **No built-in parsers**: Unlike SC4S, this project does not ship device-specific parsing logic. Field extraction must be configured in Splunk `props.conf`/`transforms.conf`.
 
 ## 📋 Requirements
@@ -73,6 +75,7 @@ Splunk provides an official, open-source solution called [Splunk Connect for Sys
 - **RAM**: 8 GB (recommended).
 - **Disk**: 100+ GB (depends on log volume and retention).
 - **Splunk**: Indexer with UF receiving port enabled.
+- **TLS (optional)**: `rsyslog-openssl` package (installed by `scripts/install.sh`).
 
 ## ⚡ Quick Start
 
@@ -82,7 +85,7 @@ git clone https://github.com/YOUR_USERNAME/syslog-relay.git
 cd syslog-relay
 
 # 2. Run the installation script
-sudo chmod +x scripts/install.sh
+sudo chmod +x scripts/install.sh scripts/generate-certs.sh
 sudo ./scripts/install.sh
 
 # 3. Configure Splunk Indexer IP
@@ -95,13 +98,15 @@ sudo nano configs/splunk-uf/outputs.conf
 logger -n 127.0.0.1 -P 514 "Test log from syslog-relay"
 ```
 
+For TLS setup details, see [docs/tls-setup.md](docs/tls-setup.md).
+
 ## 📁 Directory Structure
 
 ```text
 syslog-relay/
 ├── configs/                    # Configuration files
 │   ├── rsyslog/
-│   │   ├── rsyslog.conf        # Main Rsyslog config
+│   │   ├── rsyslog.conf        # Main Rsyslog config (UDP 514 + TLS 6514)
 │   │   └── remote.conf         # Ruleset for remote logs
 │   ├── logrotate/
 │   │   ├── rsyslog-local       # Local system logs rotation
@@ -118,11 +123,13 @@ syslog-relay/
 │       └── syslog-relay-cron   # Cron jobs
 ├── scripts/
 │   ├── install.sh              # Automated installer
+│   ├── generate-certs.sh       # Generate local CA + server cert for TLS
 │   └── cleanup-old-logs.sh     # Old log cleanup script
 ├── docs/
 │   ├── architecture.md         # Detailed architecture
 │   ├── tuning.md               # Tuning guide
-│   └── troubleshooting.md      # Troubleshooting guide
+│   ├── troubleshooting.md      # Troubleshooting guide
+│   └── tls-setup.md            # TLS setup guide
 ├── LICENSE                     # Apache 2.0
 └── README.md                   # This file
 ```
@@ -150,6 +157,7 @@ This script is run daily at 3 AM via cron. **You must still monitor disk usage a
 
 - **OS**: Ubuntu 24.04 LTS (Server)
 - **Rsyslog**: v8.2312.0
+- **Rsyslog TLS driver**: `rsyslog-openssl`
 - **Splunk Universal Forwarder**: v10.x
 - **Devices**: FortiGate 200F, Sophos XGS 2300, Cisco IOS (Catalyst)
 
@@ -157,8 +165,9 @@ These are the environments where the configuration has been validated. Other dis
 
 ## 🔒 Security and Operational Limitations
 
-- **No TLS**: This project uses UDP 514 (plaintext). For encrypted transport, you must extend it with TCP + TLS (`imtcp` + `gtls`). Do not deploy as-is in environments with strict security requirements.
-- **Firewall**: Ensure UDP 514 is only accessible from trusted network segments.
+- **TLS**: Syslog over TLS is available on TCP 6514 when certificates are generated and Rsyslog is configured with the OpenSSL stream driver. Plaintext UDP 514 remains enabled for devices that do not support TLS.
+- **Certificate management**: Certificates are generated locally by `scripts/generate-certs.sh`. The server private key must be readable by the rsyslog runtime user (e.g. `root:syslog 0640`).
+- **Firewall**: Ensure UDP 514 and TCP 6514 are only accessible from trusted network segments.
 - **UF credentials**: Never commit `outputs.conf` with real credentials. Use environment variables or a secrets manager.
 - **Indexer IP**: Replace `<SPLUNK_INDEXER_IP>` in `outputs.conf` with your actual Splunk Indexer IP address.
 - **Single host**: Rsyslog and UF share a host. Plan for host-level redundancy if high availability is required.
@@ -169,6 +178,7 @@ These are the environments where the configuration has been validated. Other dis
 - [Architecture Details](docs/architecture.md)
 - [Tuning Guide](docs/tuning.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [TLS Setup Guide](docs/tls-setup.md)
 
 ## 🤝 Contributing
 
@@ -177,4 +187,3 @@ Please read [CONTRIBUTING.md](CONTRIBUTING.md) for details on our code of conduc
 ## 📄 License
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
-

@@ -12,6 +12,13 @@ Thumbs.db
 secrets.yml
 credentials*
 
+# TLS certificates and keys — never commit private keys
+*.pem
+*.key
+*.crt
+*.csr
+*.cnf
+
 # Splunk specific
 *.fishbucket
 *.db
